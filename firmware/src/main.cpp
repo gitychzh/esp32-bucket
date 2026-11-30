@@ -1,14 +1,16 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include "secrets.h"
 
 // egress-agent-esp32 固件 v3（线协议契约见 ../PROTOCOL.md，修改协议先改契约）
-// 拓扑: MiFi 路由器开 AP 隔离，ESP32 只能主动外连适配器（反向隧道）。
+// 拓扑: 路由器开 AP 隔离，ESP32 只能主动外连适配器（反向隧道）。
+// 凭据不入仓库：WiFi 口令与控制密钥都在 secrets.h（见 secrets.example.h）。
 
 // WiFi 配置：优先 YCHZH，故障时自动回退到 YCHZHT
 struct WiFiNet { const char* ssid; const char* pass; };
 static const WiFiNet WIFI_LIST[] = {
-  {"YCHZH",  "22372222"},
-  {"YCHZHT", "22372222"}
+  {WIFI_SSID, WIFI_PASS},
+  {WIFI_SSID_FALLBACK, WIFI_PASS_FALLBACK}
 };
 static const int WIFI_COUNT = 2;
 static int wifiIndex = 0;
@@ -18,11 +20,15 @@ IPAddress CTRL_HOST(115, 29, 231, 25);
 constexpr uint16_t CTRL_PORT = 9999;
 // 控制通道共享密钥：HELLO 首行携带，适配器不匹配即断开（v4，防公网扫描者冒充注册）。
 // 适配器侧同名环境变量 ESP32_CTRL_SECRET；为空时适配器退回免鉴权（v3 兼容）。
-static const char* CTRL_SECRET = "esp32-p1-7f3a9c";
+// 值在 secrets.h，不入仓库。
+static const char* CTRL_SECRET = CTRL_SECRET_VALUE;
 
 #define LED_PIN 8
 #define MAX_TUNNELS 4
-#define TUNNEL_STACK 8192
+// 每隧道一块栈上缓冲，隧道栈跟着放大（C3 富余 heap 撑得住 4×12KB）。
+// 1024B 分片不是 ~20KB/s 的主因，但 4096B 能让 lwIP 每次入队更大块，
+// 与 setSleep(false) 叠加减少收包/发包交互次数。
+#define TUNNEL_STACK 12288
 // 隧道空闲上限。**曾经是 20000（20 秒），这是一个把整条桶打死的常量**：
 // pump() 只要 20 秒两个方向都没有字节就主动断开，而大模型的「思考」阶段
 // 恰恰允许很久没有首字节——网关自己的首字节期限是 ZEN_TTFB_S=60，实测
@@ -34,7 +40,7 @@ static const char* CTRL_SECRET = "esp32-p1-7f3a9c";
 // 真正的死隧道由 pump 的 `a.connected() && b.connected()` 立刻收尾，不靠它。
 #define TUNNEL_IDLE_MS 180000UL
 #define HEARTBEAT_MS 20000UL
-#define TUNNEL_BUF 1024
+#define TUNNEL_BUF 4096
 
 static WiFiClient gCtrl;
 static SemaphoreHandle_t gTunnelSlots;   // 隧道并发额度
@@ -65,6 +71,13 @@ void tryConnect(int idx) {
   const char* pass = WIFI_LIST[wifiIndex].pass;
   Serial.printf("[WiFi] 尝试连接 %s (优先序列 %d/%d)\n", ssid, wifiIndex+1, WIFI_COUNT);
   WiFi.begin(ssid, pass);
+  // 关闭 WiFi 调制解调器省电。ESP32 Arduino 默认开 min-modem sleep：STA 每
+  // 个 DTIM 信标才能收一次包，吞吐与时延各掉一个数量级。实测这桶 ~20KB/s 的
+  // 墙在三种完全不同的网络（移动MiFi/宾馆/家用路由）上纹丝不动，且 TTFB 在
+  // 5~46s 间抖动——都与 AP 无关，正是省电睡眠的特征。setSleep(false) 是代码侧
+  // 唯一的期望杠杆；若换核心后此 API 被移除，改用
+  // WiFi.setSleep(WIFI_PS_NONE)（Arduino-ESP32 3.1+）。
+  WiFi.setSleep(false);
 }
 
 void connectWiFi() {

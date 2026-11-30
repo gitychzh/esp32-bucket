@@ -7,3 +7,6 @@ firmware/test/
 
 __pycache__/
 *.pyc
+
+# credentials never in repo (copy secrets.example.h)
+firmware/src/secrets.h
