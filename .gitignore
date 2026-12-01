@@ -10,3 +10,6 @@ __pycache__/
 
 # credentials never in repo (copy secrets.example.h)
 firmware/src/secrets.h
+
+# local backups
+*.bak-*
